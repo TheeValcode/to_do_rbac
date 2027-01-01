@@ -93,12 +93,19 @@ The API startup and `db:init` command now seed this account from `SUPER_ADMIN_EM
 
 ### Priority 1 — Make the core workflow production-ready
 
-1. Complete task assignment UI for content providers and line managers.
-3. Enforce task ownership and assignment rules on every task endpoint.
-4. Add the correction flow from `Submitted for Approval` back to `In Progress` while preserving history.
-5. Complete recurring schedule generation for daily, weekly, monthly, quarterly, and custom intervals using `Africa/Lagos` / WAT.
-6. Block submission until required checklist items are complete.
-7. Notify assignees, creators, line managers, and approvers for workflow events.
+The following items are now implemented:
+
+- Task assignment UI for content providers and line managers.
+- Server-side task ownership and assignment enforcement.
+- Correction flow from `Submitted for Approval` back to `In Progress` with an audit-preserved comment.
+- Recurring occurrence generation for daily, weekly, monthly, and quarterly schedules.
+- Custom interval recurrence configuration stored per task.
+- Required-checklist validation before submission.
+- In-app notifications for assignment, submission, approval, and correction events.
+- Scheduled due-date reminders for tasks due within 24 hours.
+- Occurrence API for occurrence-specific status and due-date history.
+
+Priority 1 is complete. Task detail now includes occurrence-specific due dates and status controls for content providers and super admins.
 
 ### Priority 2 — Finish imports and user administration
 

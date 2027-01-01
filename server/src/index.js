@@ -26,6 +26,14 @@ fs.mkdirSync(uploadDir, { recursive: true });
 const db = openDatabase(databasePath);
 const seedResult = seedSuperAdmin(db);
 if (seedResult.created) console.log(`Seeded super admin: ${seedResult.email}`);
+generateRecurringOccurrences();
+sendDueReminders();
+if (!demo) setInterval(() => { generateRecurringOccurrences(); sendDueReminders(); }, 60 * 60 * 1000);
+const demoUsers = [
+  { id: 'demo-admin', name: 'Bola Adeyemi', email: 'admin@example.com', role: 'ADMIN', isActive: true },
+  { id: 'demo-provider', name: 'Chidi Eze', email: 'provider@example.com', role: 'CONTENT_PROVIDER', isActive: true },
+  { id: 'demo-provider-2', name: 'Fatima Bello', email: 'fatima@example.com', role: 'CONTENT_PROVIDER', isActive: true }
+];
 
 const demoUser = { id: 'demo-super-admin', name: 'Amina Okafor', email: 'admin@example.com', role: 'SUPER_ADMIN', isActive: true };
 const demoTasks = [
@@ -55,6 +63,28 @@ function auth(req, res, next) {
 }
 function allow(...roles) { return (req, res, next) => roles.includes(req.user.role) ? next() : res.status(403).json({ message: 'You do not have permission for this action.' }); }
 function audit(actorId, action, targetId, metadata = {}) { if (!demo) db.prepare('INSERT INTO audit_logs (id, actor_id, action, target_id, metadata) VALUES (?, ?, ?, ?, ?)').run(id(), actorId, action, targetId, JSON.stringify(metadata)); }
+function notify(userId, title, body) { if (!demo && userId) db.prepare('INSERT INTO notifications (id,user_id,title,body) VALUES (?,?,?,?)').run(id(), userId, title, body); }
+function userForTask(taskId) { return db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId); }
+function canAccessTask(task, user) { return task && (user.role !== 'CONTENT_PROVIDER' || task.assignee_id === user.sub); }
+function generateRecurringOccurrences() {
+  if (demo) return;
+  const tasks = db.prepare("SELECT * FROM tasks WHERE frequency != 'NONE' AND due_date IS NOT NULL").all();
+  const step = { DAILY: 1, WEEKLY: 7, MONTHLY: 30, QUARTERLY: 91 };
+  for (const task of tasks) {
+    const last = db.prepare('SELECT due_date FROM task_occurrences WHERE task_id=? ORDER BY due_date DESC LIMIT 1').get(task.id);
+    let due = new Date(last?.due_date || task.due_date);
+    while (due < new Date()) due = new Date(due.getTime() + (task.frequency === 'CUSTOM' ? (task.recurrence_interval_days || 1) : (step[task.frequency] || 1)) * 86400000);
+    db.prepare('INSERT OR IGNORE INTO task_occurrences (id,task_id,due_date,status) VALUES (?,?,?,?)').run(id(), task.id, due.toISOString(), task.assignee_id ? 'ASSIGNED' : 'DRAFT');
+  }
+}
+function sendDueReminders() {
+  if (demo) return;
+  const upcoming = db.prepare("SELECT id,title,assignee_id,due_date FROM tasks WHERE assignee_id IS NOT NULL AND due_date IS NOT NULL AND status NOT IN ('APPROVED_COMPLETED','DRAFT') AND due_date > datetime('now') AND due_date <= datetime('now','+24 hours')").all();
+  for (const task of upcoming) {
+    const exists = db.prepare("SELECT id FROM notifications WHERE user_id=? AND title='Task due soon' AND body=? AND created_at >= datetime('now','-24 hours')").get(task.assignee_id, `${task.title} is due within 24 hours.`);
+    if (!exists) notify(task.assignee_id, 'Task due soon', `${task.title} is due within 24 hours.`);
+  }
+}
 function mapTask(row) { return row ? { ...row, dueDate: row.due_date, assignee: row.assignee_name ? { name: row.assignee_name } : null, creator: row.creator_name ? { name: row.creator_name } : null } : row; }
 function taskSelect(where = '', params = []) { return db.prepare(`SELECT t.*, a.name AS assignee_name, c.name AS creator_name FROM tasks t LEFT JOIN users a ON a.id=t.assignee_id LEFT JOIN users c ON c.id=t.creator_id ${where} ORDER BY t.due_date ASC`).all(...params).map(mapTask); }
 function parseCsv(text) { const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean); if (!lines.length) return []; const headers = lines.shift().split(',').map((h) => h.trim().toLowerCase()); return lines.map((line) => { const values = line.split(',').map((v) => v.trim().replace(/^"|"$/g, '')); return Object.fromEntries(headers.map((header, i) => [header, values[i] || ''])); }); }
@@ -103,21 +133,49 @@ app.get('/api/dashboard', auth, (req, res) => {
 });
 app.get('/api/tasks', auth, (req, res) => { if (demo) return res.json({ tasks: demoTasks }); const where = req.user.role === 'CONTENT_PROVIDER' ? 'WHERE t.assignee_id=?' : ''; res.json({ tasks: taskSelect(where, req.user.role === 'CONTENT_PROVIDER' ? [req.user.sub] : []) }); });
 app.post('/api/tasks', auth, allow('SUPER_ADMIN', 'ADMIN'), (req, res) => {
-  const parsed = z.object({ title: z.string().min(3), description: z.string().min(1), priority: z.string().default('Medium'), dueDate: z.string().optional(), frequency: z.enum(['NONE', 'DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'CUSTOM']).default('NONE'), checklist: z.array(z.object({ label: z.string().min(1), required: z.boolean().default(true) })).default([]), assigneeId: z.string().optional(), managerId: z.string().optional() }).safeParse(req.body);
+  const parsed = z.object({ title: z.string().min(3), description: z.string().min(1), priority: z.string().default('Medium'), dueDate: z.string().optional(), frequency: z.enum(['NONE', 'DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'CUSTOM']).default('NONE'), recurrenceIntervalDays: z.coerce.number().int().min(1).max(365).optional(), checklist: z.array(z.object({ label: z.string().min(1), required: z.boolean().default(true) })).default([]), assigneeId: z.string().optional(), managerId: z.string().optional() }).superRefine((value, ctx) => { if (value.frequency === 'CUSTOM' && !value.recurrenceIntervalDays) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['recurrenceIntervalDays'], message: 'Custom recurrence requires an interval.' }); }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Title and description are required.' });
   const taskId = id();
   if (demo) return res.status(201).json({ task: { id: taskId, ...parsed.data, status: 'DRAFT' } });
-  db.prepare('INSERT INTO tasks (id,title,description,priority,due_date,frequency,creator_id,assignee_id,manager_id) VALUES (?,?,?,?,?,?,?,?,?)').run(taskId, parsed.data.title, parsed.data.description, parsed.data.priority, parsed.data.dueDate || null, parsed.data.frequency, req.user.sub, parsed.data.assigneeId || null, parsed.data.managerId || null);
+  db.prepare('INSERT INTO tasks (id,title,description,priority,due_date,frequency,recurrence_interval_days,status,creator_id,assignee_id,manager_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(taskId, parsed.data.title, parsed.data.description, parsed.data.priority, parsed.data.dueDate || null, parsed.data.frequency, parsed.data.recurrenceIntervalDays || null, parsed.data.assigneeId ? 'ASSIGNED' : 'DRAFT', req.user.sub, parsed.data.assigneeId || null, parsed.data.managerId || null);
   parsed.data.checklist.forEach((item, position) => db.prepare('INSERT INTO checklist_items (id,task_id,label,required,position) VALUES (?,?,?,?,?)').run(id(), taskId, item.label, item.required ? 1 : 0, position));
   if (parsed.data.dueDate) db.prepare('INSERT OR IGNORE INTO task_occurrences (id,task_id,due_date,status) VALUES (?,?,?,?)').run(id(), taskId, parsed.data.dueDate, parsed.data.assigneeId ? 'ASSIGNED' : 'DRAFT');
-  audit(req.user.sub, 'TASK_CREATED', taskId); res.status(201).json({ task: mapTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId)) });
+  audit(req.user.sub, 'TASK_CREATED', taskId); notify(parsed.data.assigneeId, 'New task assigned', `You have been assigned: ${parsed.data.title}`); res.status(201).json({ task: mapTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId)) });
 });
 app.patch('/api/tasks/:id/status', auth, (req, res) => {
   const parsed = z.object({ status: z.enum(['IN_PROGRESS', 'SUBMITTED_FOR_APPROVAL', 'APPROVED_COMPLETED']) }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Invalid task status.' });
   if (parsed.data.status === 'APPROVED_COMPLETED' && req.user.role !== 'SUPER_ADMIN') return res.status(403).json({ message: 'Only a super admin can approve and complete a task.' });
+  if (!demo) {
+    const task = userForTask(req.params.id);
+    if (!task) return res.status(404).json({ message: 'Task not found.' });
+    if (['IN_PROGRESS', 'SUBMITTED_FOR_APPROVAL'].includes(parsed.data.status) && (req.user.role !== 'CONTENT_PROVIDER' || task.assignee_id !== req.user.sub)) return res.status(403).json({ message: 'Only the assigned content provider can execute and submit this task.' });
+    if (parsed.data.status === 'SUBMITTED_FOR_APPROVAL') {
+      const incomplete = db.prepare('SELECT COUNT(*) AS count FROM checklist_items WHERE task_id=? AND required=1 AND complete=0').get(req.params.id).count;
+      if (incomplete) return res.status(400).json({ message: 'Complete all required checklist items before submitting.' });
+    }
+  }
   if (demo) return res.json({ task: { id: req.params.id, status: parsed.data.status } });
-  db.prepare("UPDATE tasks SET status=?, updated_at=datetime('now') WHERE id=?").run(parsed.data.status, req.params.id); audit(req.user.sub, `TASK_${parsed.data.status}`, req.params.id); res.json({ task: mapTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id)) });
+  const task = userForTask(req.params.id);
+  db.prepare("UPDATE tasks SET status=?, updated_at=datetime('now') WHERE id=?").run(parsed.data.status, req.params.id); audit(req.user.sub, `TASK_${parsed.data.status}`, req.params.id); if (parsed.data.status === 'SUBMITTED_FOR_APPROVAL') notify(task.manager_id || task.creator_id, 'Task submitted for approval', 'A task is ready for your review.'); if (parsed.data.status === 'APPROVED_COMPLETED') notify(task.assignee_id, 'Task approved', 'Your submitted task was approved and completed.'); res.json({ task: mapTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(req.params.id)) });
+});
+app.patch('/api/tasks/:id/assignment', auth, (req, res) => {
+  if (!['SUPER_ADMIN', 'ADMIN'].includes(req.user.role)) return res.status(403).json({ message: 'You cannot assign tasks.' });
+  const parsed = z.object({ assigneeId: z.string().min(1), managerId: z.string().min(1) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ message: 'A content provider and line manager are required.' });
+  if (demo) return res.json({ message: 'Task assignment updated.' });
+  const task = userForTask(req.params.id); if (!task) return res.status(404).json({ message: 'Task not found.' });
+  if (req.user.role !== 'SUPER_ADMIN' && task.creator_id !== req.user.sub) return res.status(403).json({ message: 'Only the task creator or super admin can assign this task.' });
+  const assignee = db.prepare("SELECT id FROM users WHERE id=? AND role='CONTENT_PROVIDER' AND is_active=1").get(parsed.data.assigneeId); const manager = db.prepare("SELECT id FROM users WHERE id=? AND role IN ('ADMIN','SUPER_ADMIN') AND is_active=1").get(parsed.data.managerId);
+  if (!assignee || !manager) return res.status(400).json({ message: 'Choose a valid content provider and line manager.' });
+  db.prepare("UPDATE tasks SET assignee_id=?, manager_id=?, status='ASSIGNED', updated_at=datetime('now') WHERE id=?").run(assignee.id, manager.id, req.params.id); notify(assignee.id, 'Task assigned', `You have been assigned: ${task.title}`); audit(req.user.sub, 'TASK_ASSIGNED', req.params.id, parsed.data); res.json({ message: 'Task assigned.' });
+});
+app.post('/api/tasks/:id/return', auth, (req, res) => {
+  if (!['SUPER_ADMIN', 'ADMIN'].includes(req.user.role)) return res.status(403).json({ message: 'Only a line manager can return work for correction.' });
+  const parsed = z.object({ comment: z.string().min(1).max(5000) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'A correction comment is required.' });
+  if (demo) return res.json({ message: 'Task returned for correction.' });
+  const task = userForTask(req.params.id); if (!task || task.status !== 'SUBMITTED_FOR_APPROVAL') return res.status(400).json({ message: 'Only submitted tasks can be returned.' });
+  db.prepare("UPDATE tasks SET status='IN_PROGRESS', updated_at=datetime('now') WHERE id=?").run(req.params.id); db.prepare('INSERT INTO comments (id,body,task_id,author_id) VALUES (?,?,?,?)').run(id(), `Returned for correction: ${parsed.data.comment}`, req.params.id, req.user.sub); notify(task.assignee_id, 'Task needs correction', parsed.data.comment); audit(req.user.sub, 'TASK_RETURNED_FOR_CORRECTION', req.params.id); res.json({ message: 'Task returned for correction.' });
 });
 
 app.get('/api/tasks/:id', auth, (req, res) => {
@@ -127,10 +185,12 @@ app.get('/api/tasks/:id', auth, (req, res) => {
   if (req.user.role === 'CONTENT_PROVIDER' && task.assignee_id !== req.user.sub) return res.status(403).json({ message: 'You cannot view this task.' });
   res.json({ task, checklist: db.prepare('SELECT id,label,required,complete,position FROM checklist_items WHERE task_id=? ORDER BY position').all(req.params.id), comments: db.prepare('SELECT c.*,u.name AS author_name FROM comments c JOIN users u ON u.id=c.author_id WHERE c.task_id=? ORDER BY c.created_at DESC').all(req.params.id).map((c) => ({ ...c, author: { name: c.author_name } })), proof: db.prepare('SELECT id,original_name,mime_type,size,created_at FROM proof_files WHERE task_id=? ORDER BY created_at DESC').all(req.params.id) });
 });
-app.post('/api/tasks/:id/comments', auth, (req, res) => { const parsed = z.object({ body: z.string().min(1).max(5000) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Comment cannot be empty.' }); if (!demo) { db.prepare('INSERT INTO comments (id,body,task_id,author_id) VALUES (?,?,?,?)').run(id(), parsed.data.body, req.params.id, req.user.sub); audit(req.user.sub, 'COMMENT_ADDED', req.params.id); } res.status(201).json({ message: 'Comment added.' }); });
-app.patch('/api/tasks/:taskId/checklist/:itemId', auth, (req, res) => { const parsed = z.object({ complete: z.boolean() }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Invalid checklist value.' }); if (demo) return res.json({ ok: true }); db.prepare('UPDATE checklist_items SET complete=? WHERE id=? AND task_id=?').run(parsed.data.complete ? 1 : 0, req.params.itemId, req.params.taskId); audit(req.user.sub, 'CHECKLIST_UPDATED', req.params.taskId, { itemId: req.params.itemId }); res.json({ ok: true }); });
+app.get('/api/tasks/:id/occurrences', auth, (req, res) => { if (demo) return res.json({ occurrences: [{ id: 'demo-occurrence', dueDate: demoTasks[0].dueDate, status: demoTasks[0].status }] }); const task = userForTask(req.params.id); if (!canAccessTask(task, req.user)) return res.status(403).json({ message: 'You cannot view this task.' }); res.json({ occurrences: db.prepare('SELECT id,due_date,status,created_at FROM task_occurrences WHERE task_id=? ORDER BY due_date DESC').all(req.params.id).map((o) => ({ ...o, dueDate: o.due_date, createdAt: o.created_at })) }); });
+app.patch('/api/tasks/:id/occurrences/:occurrenceId/status', auth, (req, res) => { const parsed = z.object({ status: z.enum(['ASSIGNED', 'IN_PROGRESS', 'SUBMITTED_FOR_APPROVAL', 'APPROVED_COMPLETED']) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Invalid occurrence status.' }); const task = userForTask(req.params.id); if (!canAccessTask(task, req.user)) return res.status(403).json({ message: 'You cannot update this occurrence.' }); if (parsed.data.status === 'APPROVED_COMPLETED' && req.user.role !== 'SUPER_ADMIN') return res.status(403).json({ message: 'Only a super admin can complete an occurrence.' }); if (parsed.data.status !== 'APPROVED_COMPLETED' && req.user.role !== 'CONTENT_PROVIDER') return res.status(403).json({ message: 'Only the assigned content provider can update an occurrence.' }); if (demo) return res.json({ message: 'Occurrence updated.' }); db.prepare('UPDATE task_occurrences SET status=? WHERE id=? AND task_id=?').run(parsed.data.status, req.params.occurrenceId, req.params.id); audit(req.user.sub, `OCCURRENCE_${parsed.data.status}`, req.params.id, { occurrenceId: req.params.occurrenceId }); res.json({ message: 'Occurrence updated.' }); });
+app.post('/api/tasks/:id/comments', auth, (req, res) => { const parsed = z.object({ body: z.string().min(1).max(5000) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Comment cannot be empty.' }); if (!demo) { if (!canAccessTask(userForTask(req.params.id), req.user)) return res.status(403).json({ message: 'You cannot comment on this task.' }); db.prepare('INSERT INTO comments (id,body,task_id,author_id) VALUES (?,?,?,?)').run(id(), parsed.data.body, req.params.id, req.user.sub); audit(req.user.sub, 'COMMENT_ADDED', req.params.id); } res.status(201).json({ message: 'Comment added.' }); });
+app.patch('/api/tasks/:taskId/checklist/:itemId', auth, (req, res) => { const parsed = z.object({ complete: z.boolean() }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Invalid checklist value.' }); if (demo) return res.json({ ok: true }); if (!canAccessTask(userForTask(req.params.taskId), req.user)) return res.status(403).json({ message: 'You cannot update this task.' }); db.prepare('UPDATE checklist_items SET complete=? WHERE id=? AND task_id=?').run(parsed.data.complete ? 1 : 0, req.params.itemId, req.params.taskId); audit(req.user.sub, 'CHECKLIST_UPDATED', req.params.taskId, { itemId: req.params.itemId }); res.json({ ok: true }); });
 
-app.get('/api/users', auth, allow('SUPER_ADMIN', 'ADMIN'), (req, res) => { const users = req.user.role === 'ADMIN' ? db.prepare("SELECT id,name,email,role,is_active,created_at FROM users WHERE role='CONTENT_PROVIDER' ORDER BY name").all() : db.prepare('SELECT id,name,email,role,is_active,created_at FROM users ORDER BY name').all(); res.json({ users: users.map((u) => ({ ...u, isActive: Boolean(u.is_active) })) }); });
+app.get('/api/users', auth, allow('SUPER_ADMIN', 'ADMIN'), (req, res) => { if (demo) return res.json({ users: [demoUser, ...demoUsers].filter((u) => req.user.role === 'SUPER_ADMIN' || u.role === 'CONTENT_PROVIDER') }); const users = req.user.role === 'ADMIN' ? db.prepare("SELECT id,name,email,role,is_active,created_at FROM users WHERE role='CONTENT_PROVIDER' ORDER BY name").all() : db.prepare('SELECT id,name,email,role,is_active,created_at FROM users ORDER BY name').all(); res.json({ users: users.map((u) => ({ ...u, isActive: Boolean(u.is_active) })) }); });
 app.post('/api/users', auth, allow('SUPER_ADMIN', 'ADMIN'), async (req, res) => { const parsed = z.object({ name: z.string().min(2), email: z.string().email(), role: z.enum(['SUPER_ADMIN', 'ADMIN', 'CONTENT_PROVIDER']).default('CONTENT_PROVIDER') }).safeParse(req.body); if (!parsed.success || (req.user.role === 'ADMIN' && parsed.data.role !== 'CONTENT_PROVIDER')) return res.status(400).json({ message: 'Admins can create content providers only.' }); const temporaryPassword = crypto.randomBytes(9).toString('base64url'); try { const userId = id(); db.prepare('INSERT INTO users (id,name,email,password_hash,role,must_set_password) VALUES (?,?,?,?,?,1)').run(userId, parsed.data.name, parsed.data.email.toLowerCase(), await bcrypt.hash(temporaryPassword, 12), parsed.data.role); audit(req.user.sub, 'USER_CREATED', userId); res.status(201).json({ user: { id: userId, name: parsed.data.name, email: parsed.data.email, role: parsed.data.role }, temporaryPassword }); } catch { res.status(409).json({ message: 'A user with that email already exists.' }); } });
 const importUpload = multer({ storage, limits: { fileSize: 2 * 1024 * 1024 } });
 app.post('/api/users/import', auth, allow('SUPER_ADMIN', 'ADMIN'), importUpload.single('file'), async (req, res) => { if (!req.file) return res.status(400).json({ message: 'Upload a CSV file.' }); const rows = parseCsv(fs.readFileSync(req.file.path, 'utf8')); const errors = []; let created = 0; for (const [index, row] of rows.entries()) { const role = row.role || 'CONTENT_PROVIDER'; if (!row.name || !z.string().email().safeParse(row.email).success || (req.user.role === 'ADMIN' && role !== 'CONTENT_PROVIDER')) { errors.push(`Row ${index + 2}: invalid name, email, or role.`); continue; } if (db.prepare('SELECT id FROM users WHERE email=?').get(row.email.toLowerCase())) { errors.push(`Row ${index + 2}: duplicate email skipped.`); continue; } const temporaryPassword = crypto.randomBytes(9).toString('base64url'); db.prepare('INSERT INTO users (id,name,email,password_hash,role,must_set_password) VALUES (?,?,?,?,?,1)').run(id(), row.name, row.email.toLowerCase(), await bcrypt.hash(temporaryPassword, 12), role); created++; } fs.rmSync(req.file.path, { force: true }); res.status(201).json({ created, skipped: errors.length, errors }); });
@@ -145,7 +205,7 @@ app.patch('/api/profile/password', auth, async (req, res) => { const parsed = z.
 app.get('/api/notifications', auth, (req, res) => { if (demo) return res.json({ notifications: [{ id: 'n1', title: 'Approval needed', body: 'Review weekly content calendar', readAt: null, createdAt: new Date().toISOString() }, { id: 'n2', title: 'Task completed', body: 'Product FAQ was approved', readAt: new Date().toISOString(), createdAt: new Date().toISOString() }] }); res.json({ notifications: db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 20').all(req.user.sub).map((n) => ({ ...n, readAt: n.read_at, createdAt: n.created_at })) }); });
 
 const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, /^(image\/(jpeg|png|webp)|application\/pdf|video\/mp4|video\/webm)$/.test(file.mimetype)) });
-app.post('/api/tasks/:id/proof', auth, upload.single('proof'), (req, res) => { if (!req.file) return res.status(400).json({ message: 'Upload an image, PDF, MP4, or WebM file up to 10 MB.' }); if (demo) return res.status(201).json({ proof: { path: req.file.path, originalName: req.file.originalname } }); const proofId = id(); db.prepare('INSERT INTO proof_files (id,task_id,original_name,path,mime_type,size,uploaded_by_id) VALUES (?,?,?,?,?,?,?)').run(proofId, req.params.id, req.file.originalname, path.relative(root, req.file.path), req.file.mimetype, req.file.size, req.user.sub); audit(req.user.sub, 'PROOF_UPLOADED', req.params.id, { proofId }); res.status(201).json({ proof: { id: proofId, path: path.relative(root, req.file.path), originalName: req.file.originalname } }); });
+app.post('/api/tasks/:id/proof', auth, upload.single('proof'), (req, res) => { if (!req.file) return res.status(400).json({ message: 'Upload an image, PDF, MP4, or WebM file up to 10 MB.' }); if (demo) return res.status(201).json({ proof: { path: req.file.path, originalName: req.file.originalname } }); if (!canAccessTask(userForTask(req.params.id), req.user)) return res.status(403).json({ message: 'You cannot upload proof for this task.' }); const proofId = id(); db.prepare('INSERT INTO proof_files (id,task_id,original_name,path,mime_type,size,uploaded_by_id) VALUES (?,?,?,?,?,?,?)').run(proofId, req.params.id, req.file.originalname, path.relative(root, req.file.path), req.file.mimetype, req.file.size, req.user.sub); audit(req.user.sub, 'PROOF_UPLOADED', req.params.id, { proofId }); res.status(201).json({ proof: { id: proofId, path: path.relative(root, req.file.path), originalName: req.file.originalname } }); });
 
 app.use((err, _req, res, _next) => { if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ message: 'Files must be 10 MB or smaller.' }); console.error(err); res.status(500).json({ message: 'Something went wrong.' }); });
 app.listen(port, () => console.log(`Todo RBAC API listening on http://localhost:${port}`));
