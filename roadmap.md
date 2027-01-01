@@ -1,0 +1,163 @@
+# Todo RBAC — Development Roadmap
+
+## Current status
+
+The project has a working full-stack foundation with a React/Tailwind frontend, Node/Express backend, SQLite persistence, role-aware task workflows, and versioned database migrations.
+
+## Implemented
+
+### Application foundation
+
+- React frontend with Tailwind CSS.
+- Node.js and Express backend.
+- SQLite database using `better-sqlite3`.
+- Environment configuration through `server/.env`.
+- Responsive desktop, tablet, and mobile layouts.
+- Light and dark themes.
+
+### Authentication and sessions
+
+- Email/password authentication structure.
+- Short-lived access token in an HttpOnly cookie.
+- Rotating refresh tokens in an HttpOnly cookie.
+- Refresh-token hashes stored in SQLite.
+- Refresh-token rotation and logout revocation.
+- First-login password flag supported in the user model.
+- Profile page for personal details and password changes.
+
+### Roles and permissions
+
+- Super admin, admin, and content-provider roles.
+- Server-side role authorization middleware.
+- Super-admin-only task completion.
+- Admin and super-admin task creation.
+- Content-provider task execution and submission flow.
+- Admin and super-admin user-management access.
+
+### Tasks
+
+- Dashboard metrics and recent activity.
+- Task list with search and status views.
+- Task creation.
+- Task detail view.
+- Task status workflow:
+
+  `Draft → Assigned → In Progress → Submitted for Approval → Approved/Completed`
+
+- Checklist items.
+- Comments.
+- Proof uploads for images, PDFs, MP4, and WebM files.
+- 10 MB upload limit.
+- File paths and metadata stored in SQLite.
+- Files stored in configured folders.
+- Recurring-task occurrence table and recurrence fields.
+
+### Imports and reports
+
+- CSV user-import endpoint.
+- Super-admin Excel task-import endpoint.
+- Duplicate and invalid-row reporting foundation.
+- PDF task-report endpoint.
+
+### User experience
+
+- Role-aware dashboard navigation.
+- Guided first-login walkthrough.
+- In-app notifications view.
+- Responsive profile, task, approval, report, and user-management screens.
+
+### Database and migrations
+
+- Versioned SQL migrations in `server/migrations`.
+- `schema_migrations` tracking table.
+- Transactional, repeat-safe migration execution.
+- Automatic migration check when the API starts.
+- Manual migration command:
+
+  ```bash
+  npm run db:init --workspace server
+  ```
+
+## Requested super-admin seed
+
+The requested development seed credentials are:
+
+```text
+Email: superadmin123@gmail.com
+Password: SuperAdmin123
+```
+
+The API startup and `db:init` command now seed this account from `SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD` in `server/.env`. Seeding is idempotent: it creates the account only when no super-admin exists, stores a bcrypt password hash, and never prints the password in logs. Production credentials should be supplied through deployment secrets rather than committed files.
+
+## Remaining work
+
+### Priority 1 — Make the core workflow production-ready
+
+1. Complete task assignment UI for content providers and line managers.
+3. Enforce task ownership and assignment rules on every task endpoint.
+4. Add the correction flow from `Submitted for Approval` back to `In Progress` while preserving history.
+5. Complete recurring schedule generation for daily, weekly, monthly, quarterly, and custom intervals using `Africa/Lagos` / WAT.
+6. Block submission until required checklist items are complete.
+7. Notify assignees, creators, line managers, and approvers for workflow events.
+
+### Priority 2 — Finish imports and user administration
+
+1. Add downloadable CSV and Excel templates.
+2. Add preview-before-import validation screens.
+3. Add downloadable PDF import error reports.
+4. Display generated first-login credentials through a secure one-time flow rather than returning them in ordinary API responses.
+5. Add super-admin role changes, deactivation, and user-edit screens.
+6. Add import-job history and audit records to the UI.
+
+### Priority 3 — Complete reporting and auditability
+
+1. Add filtered PDF reports for status, assignee, creator, due dates, overdue work, and performance.
+2. Add approval turnaround and content-provider performance metrics.
+3. Add an audit-log screen with permission-aware filtering.
+4. Add report generation progress and failure handling for large datasets.
+
+### Priority 4 — Security and reliability
+
+1. Add CSRF protection for cookie-authenticated mutation routes.
+2. Add refresh-token cleanup for expired and revoked sessions.
+3. Add password reset and account recovery flows.
+4. Add stricter file-content validation and secure proof-download authorization.
+5. Add request validation and authorization tests for every role.
+6. Add database backup and restore procedures for the SQLite file.
+7. Configure persistent disks for the SQLite database and uploaded files on Render.
+8. Replace demo mode with production authentication behavior before deployment.
+
+### Priority 5 — Testing and deployment
+
+1. Install dependencies and run the Vite production build.
+2. Add backend integration tests using a temporary SQLite database.
+3. Add frontend tests for login, task submission, approval, profile updates, and imports.
+4. Add end-to-end tests for all three roles.
+5. Add CI checks for syntax, migrations, tests, and frontend build.
+6. Configure Vercel environment variables for the frontend API URL.
+7. Configure Render environment variables, persistent storage, health checks, and startup commands.
+8. Run a production smoke test with the seeded super admin.
+
+## Recommended delivery order
+
+1. Seed command and migration verification.
+2. Complete task assignment, checklist validation, correction flow, and recurrence generation.
+3. Complete user/task import screens and secure first-login onboarding.
+4. Add notifications, audit UI, and filtered PDF reports.
+5. Add security hardening and automated tests.
+6. Deploy to staging, run smoke tests, then deploy to production.
+
+## Definition of done
+
+The project is ready for production when:
+
+- All three roles can complete only their permitted actions.
+- A content provider can execute a task, provide required checklist results and proof, and submit it.
+- A super admin can review and complete the task.
+- Recurring occurrences are generated and tracked in WAT.
+- Imports validate rows before creation and provide error reports.
+- Reports are downloadable as authorized PDFs.
+- Profile, password, notification, audit, and walkthrough flows are complete.
+- Migrations, tests, backups, persistent storage, and deployment configuration are verified.
+- Demo mode is disabled in production.
+
