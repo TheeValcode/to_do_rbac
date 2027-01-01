@@ -18,6 +18,7 @@ import { seedSuperAdmin } from './seed-super-admin.js';
 import { sendSecurityLink, sendTaskEmail, sendWelcomeEmail } from './mailer.js';
 
 const app = express();
+app.set('trust proxy', 1);
 const port = Number(process.env.PORT || 4000);
 const demo = false;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,10 +44,10 @@ function issueRefreshToken(userId, res) {
   const token = crypto.randomBytes(48).toString('hex');
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
   db.prepare('INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at) VALUES (?,?,?,?)').run(id(), userId, hashToken(token), expiresAt);
-  res.cookie('refreshToken', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 30 * 24 * 60 * 60 * 1000, path: '/api/auth' });
+  res.cookie('refreshToken', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax', maxAge: 30 * 24 * 60 * 60 * 1000, path: '/api/auth' });
 }
 function issueSession(user, res) {
-  res.cookie('accessToken', sign(user), { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 15 * 60 * 1000 });
+  res.cookie('accessToken', sign(user), { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax', maxAge: 15 * 60 * 1000 });
   issueRefreshToken(user.id, res);
 }
 function auth(req, res, next) {
@@ -66,7 +67,9 @@ function generateRecurringOccurrences() {
   for (const task of tasks) {
     const last = db.prepare('SELECT due_date FROM task_occurrences WHERE task_id=? ORDER BY due_date DESC LIMIT 1').get(task.id);
     let due = new Date(last?.due_date || task.due_date);
-    while (due < new Date()) due = new Date(due.getTime() + (task.frequency === 'CUSTOM' ? (task.recurrence_interval_days || 1) : (step[task.frequency] || 1)) * 86400000);
+    if (Number.isNaN(due.getTime())) continue;
+    const days = task.frequency === 'CUSTOM' ? Math.max(1, Number(task.recurrence_interval_days) || 1) : (step[task.frequency] || 1);
+    while (due < new Date()) due = new Date(due.getTime() + days * 86400000);
     db.prepare('INSERT OR IGNORE INTO task_occurrences (id,task_id,due_date,status) VALUES (?,?,?,?)').run(id(), task.id, due.toISOString(), task.assignee_id ? 'ASSIGNED' : 'DRAFT');
   }
 }
@@ -94,7 +97,7 @@ app.use('/api', (req, res, next) => { if (['GET', 'HEAD', 'OPTIONS'].includes(re
 app.use('/api/auth', rateLimit({ windowMs: 60_000, limit: 20 }));
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'todo-rbac-api' }));
-app.get('/api/auth/csrf', (req, res) => { const token = crypto.randomBytes(32).toString('hex'); res.cookie('csrfToken', token, { httpOnly: false, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 2 * 60 * 60 * 1000 }); res.json({ csrfToken: token }); });
+app.get('/api/auth/csrf', (req, res) => { const token = crypto.randomBytes(32).toString('hex'); res.cookie('csrfToken', token, { httpOnly: false, secure: process.env.NODE_ENV === 'production', sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax', maxAge: 2 * 60 * 60 * 1000 }); res.json({ csrfToken: token }); });
 app.post('/api/auth/verify-email', (req, res) => { const parsed = z.object({ token: z.string().min(20) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Use a valid verification token.' }); const verification = db.prepare("SELECT * FROM email_verification_tokens WHERE token_hash=?").get(hashToken(parsed.data.token)); if (!verification || new Date(verification.expires_at.replace(' ', 'T') + 'Z') <= new Date()) return res.status(400).json({ message: 'This verification link is invalid or expired.' }); if (verification.used_at) return res.json({ message: 'Email already verified. You can now sign in.' }); db.prepare("UPDATE users SET email_verified_at=datetime('now'),updated_at=datetime('now') WHERE id=?").run(verification.user_id); db.prepare("UPDATE email_verification_tokens SET used_at=datetime('now') WHERE id=?").run(verification.id); audit(verification.user_id, 'EMAIL_VERIFIED', verification.user_id); res.json({ message: 'Email verified. You can now sign in.' }); });
 app.post('/api/auth/login', async (req, res) => {
   const body = z.object({ email: z.string().email(), password: z.string().min(8) }).safeParse(req.body);
@@ -122,7 +125,8 @@ app.post('/api/auth/refresh', (req, res) => {
 });
 app.post('/api/auth/logout', (req, res) => {
   if (req.cookies.refreshToken) db.prepare("UPDATE refresh_tokens SET revoked_at=datetime('now') WHERE token_hash=?").run(hashToken(req.cookies.refreshToken));
-  res.clearCookie('accessToken'); res.clearCookie('refreshToken', { path: '/api/auth' }); res.status(204).end();
+  const cookieOpts = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax' };
+  res.clearCookie('accessToken', cookieOpts); res.clearCookie('refreshToken', { ...cookieOpts, path: '/api/auth' }); res.status(204).end();
 });
 app.get('/api/auth/me', auth, (req, res) => res.json({ user: req.user }));
 
@@ -131,7 +135,7 @@ app.get('/api/dashboard', auth, (req, res) => {
   const args = req.user.role === 'CONTENT_PROVIDER' ? [req.user.sub] : [];
   const count = (extra = '') => db.prepare(`SELECT COUNT(*) AS count FROM tasks${scope ? `${scope} AND` : ' WHERE'} ${extra}`).get(...args).count;
   const performance = db.prepare(`SELECT strftime('%Y-%m', updated_at) AS month, COUNT(*) AS count FROM tasks${scope} ${scope ? 'AND' : 'WHERE'} updated_at >= date('now','-5 months') GROUP BY month ORDER BY month`).all(...args).map((row) => row.count);
-  res.json({ counts: { total: count('1=1'), pending: count("status='SUBMITTED_FOR_APPROVAL'"), overdue: count("due_date < datetime('now') AND status != 'APPROVED_COMPLETED'"), completed: count("status='APPROVED_COMPLETED'") }, performance, recent: taskSelect(scope, args).slice(0, 5) });
+  res.json({ counts: { total: count('1=1'), pending: count("status='SUBMITTED_FOR_APPROVAL'"), overdue: count("due_date IS NOT NULL AND date(due_date) < date('now') AND status != 'APPROVED_COMPLETED'"), completed: count("status='APPROVED_COMPLETED'") }, performance, recent: taskSelect(scope, args).slice(0, 5) });
 });
 app.get('/api/tasks', auth, (req, res) => { if (demo) return res.json({ tasks: demoTasks }); const where = req.user.role === 'CONTENT_PROVIDER' ? 'WHERE t.assignee_id=?' : ''; res.json({ tasks: taskSelect(where, req.user.role === 'CONTENT_PROVIDER' ? [req.user.sub] : []) }); });
 app.post('/api/tasks', auth, allow('SUPER_ADMIN', 'ADMIN'), (req, res) => {
@@ -141,7 +145,7 @@ app.post('/api/tasks', auth, allow('SUPER_ADMIN', 'ADMIN'), (req, res) => {
   if (demo) return res.status(201).json({ task: { id: taskId, ...parsed.data, status: 'DRAFT' } });
   db.prepare('INSERT INTO tasks (id,title,description,priority,due_date,frequency,recurrence_interval_days,status,creator_id,assignee_id,manager_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(taskId, parsed.data.title, parsed.data.description, parsed.data.priority, parsed.data.dueDate || null, parsed.data.frequency, parsed.data.recurrenceIntervalDays || null, parsed.data.assigneeId ? 'ASSIGNED' : 'DRAFT', req.user.sub, parsed.data.assigneeId || null, parsed.data.managerId || null);
   parsed.data.checklist.forEach((item, position) => db.prepare('INSERT INTO checklist_items (id,task_id,label,required,position) VALUES (?,?,?,?,?)').run(id(), taskId, item.label, item.required ? 1 : 0, position));
-  if (parsed.data.dueDate) db.prepare('INSERT OR IGNORE INTO task_occurrences (id,task_id,due_date,status) VALUES (?,?,?,?)').run(id(), taskId, parsed.data.dueDate, parsed.data.assigneeId ? 'ASSIGNED' : 'DRAFT');
+  if (parsed.data.frequency !== 'NONE' && parsed.data.dueDate) db.prepare('INSERT OR IGNORE INTO task_occurrences (id,task_id,due_date,status) VALUES (?,?,?,?)').run(id(), taskId, parsed.data.dueDate, parsed.data.assigneeId ? 'ASSIGNED' : 'DRAFT');
   audit(req.user.sub, 'TASK_CREATED', taskId); notify(parsed.data.assigneeId, 'New task assigned', `You have been assigned: ${parsed.data.title}`); res.status(201).json({ task: mapTask(db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId)) });
 });
 app.patch('/api/tasks/:id/status', auth, (req, res) => {
