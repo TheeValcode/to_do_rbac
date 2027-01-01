@@ -28,7 +28,9 @@ const seedResult = seedSuperAdmin(db);
 if (seedResult.created) console.log(`Seeded super admin: ${seedResult.email}`);
 generateRecurringOccurrences();
 sendDueReminders();
+cleanupExpiredTokens();
 if (!demo) setInterval(() => { generateRecurringOccurrences(); sendDueReminders(); }, 60 * 60 * 1000);
+if (!demo) setInterval(cleanupExpiredTokens, 24 * 60 * 60 * 1000);
 const demoUsers = [
   { id: 'demo-admin', name: 'Bola Adeyemi', email: 'admin@example.com', role: 'ADMIN', isActive: true },
   { id: 'demo-provider', name: 'Chidi Eze', email: 'provider@example.com', role: 'CONTENT_PROVIDER', isActive: true },
@@ -45,6 +47,7 @@ const demoTasks = [
 function id() { return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
 function sign(user) { return jwt.sign({ sub: user.id, role: user.role, email: user.email, name: user.name }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '15m' }); }
 function hashToken(token) { return crypto.createHash('sha256').update(token).digest('hex'); }
+function cleanupExpiredTokens() { db.prepare("DELETE FROM refresh_tokens WHERE expires_at <= datetime('now') OR revoked_at IS NOT NULL").run(); db.prepare("DELETE FROM setup_tokens WHERE expires_at <= datetime('now') OR used_at IS NOT NULL").run(); db.prepare("DELETE FROM password_reset_tokens WHERE expires_at <= datetime('now') OR used_at IS NOT NULL").run(); }
 function setupLink(userId) { const token = crypto.randomBytes(40).toString('hex'); db.prepare('INSERT INTO setup_tokens (id,user_id,token_hash,expires_at) VALUES (?,?,?,datetime(\'now\',\'+48 hours\'))').run(id(), userId, hashToken(token)); return `${process.env.CLIENT_URL || 'http://localhost:5173'}/setup-password?token=${token}`; }
 function previewToken(type, userId, payload) { const token = crypto.randomBytes(32).toString('hex'); db.prepare("INSERT INTO import_previews (id,type,created_by_id,payload,expires_at) VALUES (?,?,?,?,datetime('now','+30 minutes'))").run(token, type, userId, JSON.stringify(payload)); return token; }
 function issueRefreshToken(userId, res) {
@@ -99,9 +102,11 @@ app.use(helmet());
 app.use(cors({ origin: process.env.CLIENT_URL || 'http://localhost:5173', credentials: true }));
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
+app.use('/api', (req, res, next) => { if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) || req.path === '/auth/login' || req.path === '/auth/refresh' || req.path === '/auth/csrf' || req.path === '/auth/setup-password' || req.path === '/auth/forgot-password' || req.path === '/auth/reset-password') return next(); if (req.is('multipart/form-data')) { if (req.get('origin') !== (process.env.CLIENT_URL || 'http://localhost:5173')) return res.status(403).json({ message: 'Origin validation failed.' }); return next(); } const cookieToken = req.cookies.csrfToken; const headerToken = req.get('x-csrf-token'); if (!cookieToken || !headerToken || cookieToken !== headerToken) return res.status(403).json({ message: 'CSRF validation failed.' }); next(); });
 app.use('/api/auth', rateLimit({ windowMs: 60_000, limit: 20 }));
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'todo-rbac-api' }));
+app.get('/api/auth/csrf', (req, res) => { const token = crypto.randomBytes(32).toString('hex'); res.cookie('csrfToken', token, { httpOnly: false, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', maxAge: 2 * 60 * 60 * 1000 }); res.json({ csrfToken: token }); });
 app.post('/api/auth/login', async (req, res) => {
   const body = z.object({ email: z.string().email(), password: z.string().min(8) }).safeParse(req.body);
   if (!body.success) return res.status(400).json({ message: 'Enter a valid email and password.' });
@@ -112,6 +117,8 @@ app.post('/api/auth/login', async (req, res) => {
   res.json({ user: { id: user.id, name: user.name, email: user.email, role: user.role, mustSetPassword: Boolean(user.must_set_password) } });
 });
 app.post('/api/auth/setup-password', async (req, res) => { const parsed = z.object({ token: z.string().min(20), password: z.string().min(8) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Use a valid setup token and a password of at least 8 characters.' }); const setup = db.prepare("SELECT * FROM setup_tokens WHERE token_hash=? AND used_at IS NULL AND expires_at > datetime('now')").get(hashToken(parsed.data.token)); if (!setup) return res.status(400).json({ message: 'This setup link is invalid or expired.' }); const passwordHash = await bcrypt.hash(parsed.data.password, 12); db.prepare("UPDATE users SET password_hash=?,must_set_password=0,updated_at=datetime('now') WHERE id=?").run(passwordHash, setup.user_id); db.prepare("UPDATE setup_tokens SET used_at=datetime('now') WHERE id=?").run(setup.id); audit(setup.user_id, 'PASSWORD_SETUP_COMPLETED', setup.user_id); res.json({ message: 'Password created. You can now sign in.' }); });
+app.post('/api/auth/forgot-password', (req, res) => { const parsed = z.object({ email: z.string().email() }).safeParse(req.body); if (parsed.success) { const user = db.prepare('SELECT id FROM users WHERE email=? AND is_active=1').get(parsed.data.email.toLowerCase()); if (user) { const token = crypto.randomBytes(40).toString('hex'); db.prepare("INSERT INTO password_reset_tokens (id,user_id,token_hash,expires_at) VALUES (?,?,?,datetime('now','+1 hour'))").run(id(), user.id, hashToken(token)); if (process.env.RESET_LINK_LOG === 'true') console.log(`Password reset link for ${parsed.data.email}: ${process.env.CLIENT_URL || 'http://localhost:5173'}/reset-password?token=${token}`); } } res.status(200).json({ message: 'If the account exists, password-reset instructions will be sent.' }); });
+app.post('/api/auth/reset-password', async (req, res) => { const parsed = z.object({ token: z.string().min(20), password: z.string().min(8) }).safeParse(req.body); if (!parsed.success) return res.status(400).json({ message: 'Use a valid reset token and password.' }); const reset = db.prepare("SELECT * FROM password_reset_tokens WHERE token_hash=? AND used_at IS NULL AND expires_at > datetime('now')").get(hashToken(parsed.data.token)); if (!reset) return res.status(400).json({ message: 'This reset link is invalid or expired.' }); db.prepare("UPDATE users SET password_hash=?,must_set_password=0,updated_at=datetime('now') WHERE id=?").run(await bcrypt.hash(parsed.data.password, 12), reset.user_id); db.prepare("UPDATE password_reset_tokens SET used_at=datetime('now') WHERE id=?").run(reset.id); db.prepare("UPDATE refresh_tokens SET revoked_at=datetime('now') WHERE user_id=?").run(reset.user_id); audit(reset.user_id, 'PASSWORD_RESET_COMPLETED', reset.user_id); res.json({ message: 'Password reset. You can now sign in.' }); });
 app.post('/api/auth/refresh', (req, res) => {
   const token = req.cookies.refreshToken;
   if (!token) return res.status(401).json({ message: 'Refresh token is missing.' });
@@ -224,6 +231,7 @@ app.get('/api/notifications', auth, (req, res) => { if (demo) return res.json({ 
 
 const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 }, fileFilter: (_req, file, cb) => cb(null, /^(image\/(jpeg|png|webp)|application\/pdf|video\/mp4|video\/webm)$/.test(file.mimetype)) });
 app.post('/api/tasks/:id/proof', auth, upload.single('proof'), (req, res) => { if (!req.file) return res.status(400).json({ message: 'Upload an image, PDF, MP4, or WebM file up to 10 MB.' }); if (demo) return res.status(201).json({ proof: { path: req.file.path, originalName: req.file.originalname } }); if (!canAccessTask(userForTask(req.params.id), req.user)) return res.status(403).json({ message: 'You cannot upload proof for this task.' }); const proofId = id(); db.prepare('INSERT INTO proof_files (id,task_id,original_name,path,mime_type,size,uploaded_by_id) VALUES (?,?,?,?,?,?,?)').run(proofId, req.params.id, req.file.originalname, path.relative(root, req.file.path), req.file.mimetype, req.file.size, req.user.sub); audit(req.user.sub, 'PROOF_UPLOADED', req.params.id, { proofId }); res.status(201).json({ proof: { id: proofId, path: path.relative(root, req.file.path), originalName: req.file.originalname } }); });
+app.get('/api/tasks/:id/proof/:proofId', auth, (req, res) => { const task = userForTask(req.params.id); if (!canAccessTask(task, req.user)) return res.status(403).json({ message: 'You cannot access proof for this task.' }); const proof = db.prepare('SELECT * FROM proof_files WHERE id=? AND task_id=?').get(req.params.proofId, req.params.id); if (!proof || !fs.existsSync(path.resolve(root, proof.path))) return res.status(404).json({ message: 'Proof file not found.' }); res.download(path.resolve(root, proof.path), proof.original_name); });
 
 app.use((err, _req, res, _next) => { if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ message: 'Files must be 10 MB or smaller.' }); console.error(err); res.status(500).json({ message: 'Something went wrong.' }); });
 app.listen(port, () => console.log(`Todo RBAC API listening on http://localhost:${port}`));

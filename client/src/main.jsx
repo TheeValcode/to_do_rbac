@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, AlertCircle, Bell, CheckCircle2, ClipboardList, Clock3, FileText, LayoutDashboard, LogOut, Menu, Moon, Plus, Search, Settings, Sun, Upload, UserRound, Users, X } from 'lucide-react';
-import { api } from './api';
+import { api, getCsrfToken } from './api';
 import './index.css';
 
 const queryClient = new QueryClient();

@@ -136,14 +136,19 @@ The following items are now implemented:
 
 ### Priority 4 — Security and reliability
 
-1. Add CSRF protection for cookie-authenticated mutation routes.
-2. Add refresh-token cleanup for expired and revoked sessions.
-3. Add password reset and account recovery flows.
-4. Add stricter file-content validation and secure proof-download authorization.
-5. Add request validation and authorization tests for every role.
-6. Add database backup and restore procedures for the SQLite file.
-7. Configure persistent disks for the SQLite database and uploaded files on Render.
-8. Replace demo mode with production authentication behavior before deployment.
+Implemented:
+
+- CSRF protection for cookie-authenticated mutation routes and origin validation for multipart uploads.
+- Refresh, setup, and password-reset token cleanup.
+- Password reset and account recovery endpoints.
+- Secure proof-download authorization.
+- SQLite backup and restore scripts.
+- Render persistent-disk configuration with demo mode disabled.
+
+Remaining:
+
+1. Add comprehensive request-validation and role-authorization integration tests.
+2. Add stricter binary-content scanning and production email delivery for password recovery.
 
 ### Priority 5 — Testing and deployment
 
