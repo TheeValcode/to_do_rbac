@@ -15,7 +15,7 @@ The application supports one-off and recurring tasks, checklist-based work, evid
 | Assign a task | Any task | Tasks they create | No |
 | Execute an assigned task | Optional | Optional | Yes |
 | Add comments, checklist results, and proof | Yes | Yes | Yes |
-| Submit work for approval | Yes | Yes | Yes |
+| Mark finished work as done (submit for approval) | Yes | Yes | Yes |
 | Approve and mark completed | Yes | No | No |
 | Reject work | No | No | No |
 | Create users | Yes | Content-provider only | No |
@@ -34,8 +34,9 @@ Draft → Assigned → In Progress → Submitted for Approval → Approved/Compl
 - A creator may save a task as a draft before assigning it.
 - The creator or super admin assigns the task to a content provider.
 - The content provider executes the task, completes its checklist, adds comments, and uploads or links proof.
-- The content provider submits the work for approval.
-- The assigned line manager is an admin or super admin. Admins may review but cannot complete the task; only a super admin can approve and mark it completed.
+- When finished, the content provider marks the task as done (submitting it for approval).
+- The assigned line manager is an admin or super admin. Admins may review uploaded proof or return work for correction, but cannot complete the task; only a super admin can approve and mark it completed (or mark any non-completed task as completed directly).
+- Once a task is marked as completed, comments, checklist updates, and new proof uploads are locked.
 - There is no rejection status in the first release. If submitted work needs correction, the super admin or creator should return it to `In Progress` with a review comment. This transition should be confirmed during implementation review.
 
 ## 4. Task types
@@ -89,13 +90,12 @@ Each role receives a dedicated dashboard with role-appropriate data:
 - Approved/completed tasks.
 - Recent activity.
 - Performance charts.
-- Downloadable reports where the user has access.
 
 ### Task management
 
 - Create, edit, assign, view, and track tasks according to permissions.
 - Search, filter, sort, and paginate task lists.
-- Detail view with status timeline, comments, checklist, proof, assignee, creator, due dates, and audit history.
+- Detail view with status timeline, comments, checklist, proof preview/download, assignee, creator, due dates, and audit history.
 - Recurring-task configuration and occurrence history.
 
 ### User management
