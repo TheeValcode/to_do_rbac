@@ -93,7 +93,7 @@ The API startup and `db:init` command now seed this account from `SUPER_ADMIN_EM
 
 ### Priority 1 — Make the core workflow production-ready
 
-The following items are now implemented:
+Priority 3 is now complete:
 
 - Task assignment UI for content providers and line managers.
 - Server-side task ownership and assignment enforcement.
@@ -124,10 +124,15 @@ Remaining Priority 2 hardening:
 
 ### Priority 3 — Complete reporting and auditability
 
-1. Add filtered PDF reports for status, assignee, creator, due dates, overdue work, and performance.
-2. Add approval turnaround and content-provider performance metrics.
-3. Add an audit-log screen with permission-aware filtering.
-4. Add report generation progress and failure handling for large datasets.
+The following items are now implemented:
+
+- Filter-aware PDF report endpoint for status, assignee, creator, date range, and overdue tasks.
+- Approval turnaround and content-provider performance metrics endpoint.
+- Permission-aware audit filtering by action, actor, and date range.
+- Asynchronous report jobs with pending, completed, and failed states.
+- Report download endpoint for completed jobs.
+- Reports-page filter controls, metrics, and report-job progress polling.
+- Audit-log filters and pagination.
 
 ### Priority 4 — Security and reliability
 
