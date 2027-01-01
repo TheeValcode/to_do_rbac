@@ -2,21 +2,18 @@ services:
   - type: web
     name: todo-rbac-api
     env: node
+    plan: free
     rootDir: server
     buildCommand: npm install
     startCommand: npm start
-    disk:
-      name: todo-rbac-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
       - key: DEMO_MODE
         value: false
       - key: DATABASE_PATH
-        value: /var/data/todo-rbac.db
+        value: data/todo-rbac.db
       - key: UPLOAD_DIR
-        value: /var/data/uploads
+        value: uploads
       - key: BACKUP_DIR
-        value: /var/data/backups
+        value: backups
