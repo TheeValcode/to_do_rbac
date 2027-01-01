@@ -109,12 +109,18 @@ Priority 1 is complete. Task detail now includes occurrence-specific due dates a
 
 ### Priority 2 — Finish imports and user administration
 
-1. Add downloadable CSV and Excel templates.
-2. Add preview-before-import validation screens.
-3. Add downloadable PDF import error reports.
-4. Display generated first-login credentials through a secure one-time flow rather than returning them in ordinary API responses.
-5. Add super-admin role changes, deactivation, and user-edit screens.
-6. Add import-job history and audit records to the UI.
+The following items are now implemented:
+
+- Downloadable CSV and Excel templates.
+- Preview-before-import validation screens.
+- Import-job tracking and downloadable PDF error reports.
+- One-time password setup links instead of returning temporary passwords.
+- Super-admin role changes and account deactivation controls.
+- Import history and audit activity screens.
+
+Remaining Priority 2 hardening:
+
+1. Add production email delivery for setup links instead of returning them to the administrator response.
 
 ### Priority 3 — Complete reporting and auditability
 
