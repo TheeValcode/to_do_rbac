@@ -13,6 +13,6 @@ export function seedSuperAdmin(db, env = process.env) {
 
   const userId = crypto.randomUUID();
   const passwordHash = bcrypt.hashSync(password, 12);
-  db.prepare('INSERT INTO users (id,name,email,password_hash,role,must_set_password) VALUES (?,?,?,?,?,0)').run(userId, 'Super Admin', email, passwordHash, 'SUPER_ADMIN');
+  db.prepare("INSERT INTO users (id,name,email,password_hash,role,must_set_password,email_verified_at) VALUES (?,?,?,?,?,0,datetime('now'))").run(userId, 'Super Admin', email, passwordHash, 'SUPER_ADMIN');
   return { created: true, email };
 }

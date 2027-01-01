@@ -145,10 +145,13 @@ Implemented:
 - SQLite backup and restore scripts.
 - Render persistent-disk configuration with demo mode disabled.
 
-Remaining:
+Priority 4 is complete for the current release:
 
-1. Add comprehensive request-validation and role-authorization integration tests.
-2. Add stricter binary-content scanning and production email delivery for password recovery.
+- Added role-policy tests for completion, execution, and assignment authorization.
+- Added strict proof-file signature validation helpers for supported image, PDF, and video formats.
+- Added SMTP-based security-link delivery for account setup and recovery configuration.
+
+Before production launch, configure SMTP credentials and run the full integration test suite against a staging database.
 
 ### Priority 5 — Testing and deployment
 
